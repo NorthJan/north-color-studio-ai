@@ -6,7 +6,7 @@ const icon=$('play').innerHTML;
 const stages=['原片','基础影调','压暗环境','冷暖分色','局部提亮','电影质感'];
 const partNames={car:'汽车主体',paint:'车漆参考区',wheel:'轮毂与轮胎',glass:'玻璃',light:'车灯'};
 const swatches={ice:['#1f394c','#54b2da','#ecc08b'],gold:['#1a1b1b','#866642','#ffd190'],steel:['#344248','#78939e','#b8c2c7'],film:['#7f9793','#e6c9a8','#f6eadd'],track:['#172028','#464e57','#c94b39'],clean:['#9b9fa2','#dae0e2','#faf9f3'],night:['#2d206c','#aa5198','#56bdda'],neutral:['#535b62','#8d949a','#ced1d5']};
-let state={items:[],jobs:[]},id=null,p={},strokes=[],selection=new Set(),mode='edit',stage=5,cut=47,scope=false,zoom=1,px=0,py=0,part='car',erase=false,drag=null,space=false,holding=false;
+let state={items:[],jobs:[]},id=null,p={},strokes=[],selection=new Set(),mode='edit',stage=5,cut=47,zoom=1,px=0,py=0,part='car',erase=false,drag=null,space=false,holding=false;
 let playTimer,toastTimer,previewTimer,liveVersion=0,rendering=false,requested=false,maskVersion=0,libraryVersion='',polling=false,dialogType='',inputTimer,readyID='',saveChain=Promise.resolve();
 const current=()=>state.items.find(x=>x.id===id), ready=()=>current()?.status==='ready';
 function native(action,opts={}){if(!window.webkit?.messageHandlers?.studio){toast('请在 North 桌面应用中使用此功能');return}window.webkit.messageHandlers.studio.postMessage({action,...opts})}
@@ -40,6 +40,7 @@ function histogram(){
  hist.forEach((a,i)=>{ctx.fillStyle=['#e06d6a99','#65cca288','#599dfaaf'][i];ctx.beginPath();ctx.moveTo(0,c.height);a.forEach((v,j)=>ctx.lineTo(c.width*j/95,c.height*(1-Math.min(1,Math.sqrt(v/high)*.94))));ctx.lineTo(c.width,c.height);ctx.fill()})
 }
 function filmstrip(){
+ $('syncCrop').disabled=state.items.length<2;
  const sig=state.items.map(x=>x.id+x.status).join('|');
  if(sig!==libraryVersion){
   libraryVersion=sig;
@@ -104,20 +105,10 @@ async function loadPhoto(){
  $('meter').textContent='自动补偿  '+(a.meta.ev>0?'+':'')+a.meta.ev+' EV　色温偏移 '+a.meta.wb;
  const [base,lines]=await Promise.all([api('base',{id},true),api('strokes',{id})]);if(a.id!==id)return;
  strokes=lines;replaceImg($('base'),base);replaceImg($('result'),base);$('frame').hidden=false;
- controls();layout();setMode(mode);requestPreview()
+ openLayout(a.layout);controls();setMode(mode);requestPreview()
 }
-function layout(){
- if(!ready())return;
- const v=$('viewport'),box=$('frame'),ratio=current().w/current().h;
- let crop=scope?Math.max(ratio,2.39):ratio;
- let w=Math.min(v.clientWidth-12,(v.clientHeight-10)*crop)*zoom,h=w/ratio,vis=w/crop;
- const a=Math.max(0,(w-v.clientWidth)/2),b=Math.max(0,(vis-v.clientHeight)/2);
- px=Math.min(a,Math.max(-a,px));py=Math.min(b,Math.max(-b,py));
- Object.assign(box.style,{width:w+'px',height:h+'px',left:((v.clientWidth-w)/2+px)+'px',top:((v.clientHeight-h)/2+py)+'px',clipPath:'inset('+Math.max(0,(h-vis)/2)+'px 0)'});
- for(const k of ['left','right'])$(k).style.top=(12+(h-vis)/2)+'px';
- $('ratio').textContent=zoom+'×';$('fit').classList.toggle('on',!scope&&zoom===1);$('scope').classList.toggle('on',scope)
-}
-new ResizeObserver(layout).observe($('viewport'));
+function layout(){if(ready())frameLayout()}
+window.addEventListener('DOMContentLoaded',()=>new ResizeObserver(layout).observe($('viewport')));
 function split(){
  let compare=mode==='compare'&&!holding&&stage>0;
  $('frame').style.setProperty('--cut',(holding?100:compare?cut:0)+'%');
@@ -127,7 +118,7 @@ function split(){
 }
 function setMode(m){
  mode=m;all('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
- $('adjust').hidden=m==='mask';$('maskPanel').hidden=m!=='mask';split();if(m==='mask'&&ready())loadMask()
+ $('cropPanel').hidden=m!=='crop';$('adjust').hidden=m==='mask'||m==='crop';if(m==='crop'){zoom=1;px=py=0}layout();$('maskPanel').hidden=m!=='mask';split();if(m==='mask'&&ready())loadMask()
 }
 function requestPreview(delay=0,fast=false){
  if(!ready())return;
@@ -150,7 +141,6 @@ stages.forEach((n,k)=>{let b=btn('',()=>{stopPlay();selectStage(k)},'stage');lab
 all('[data-mode]').forEach(b=>b.onclick=()=>{if(b.dataset.mode==='compare'&&!stage)selectStage(5);setMode(b.dataset.mode)});
 $('orig').onpointerdown=e=>{e.target.setPointerCapture(e.pointerId);holding=true;split()};
 window.addEventListener('pointerup',()=>{holding=false;split()});
-$('fit').onclick=()=>{scope=false;zoom=1;layout()};$('scope').onclick=()=>{scope=!scope;zoom=1;layout()};$('zoom').onclick=()=>{zoom=zoom===1?2:zoom===2?3:1;layout()};
 function change(){stopPlay();stage=5;controls();persist();requestPreview()}
 const fields={local:[['bodyEV','车漆 EV',-2,2,.05],['wheelEV','轮毂 EV',-2,2,.05],['glassEV','玻璃 EV',-2,2,.05],['lightEV','车灯 EV',-2,2,.05]],strength:[['amount','风格强度']],basic:[['exposure','曝光',-2,2,.05],['temperature','色温',-100],['contrast','对比度',-100],['saturation','饱和度',-100],['split','冷暖分色',-100]],detail:[['backdrop','环境压暗'],['lift','局部提亮'],['texture','细节增强'],['protect','车漆保护'],['vignette','暗角'],['grain','颗粒']]};
 for(let section in fields)for(let [key,name,min=0,max=100,step=1] of fields[section]){
@@ -194,28 +184,29 @@ for(let key in partNames){let b=btn('',()=>{part=key;loadMask()});label(b,'','sp
 $('paint').onclick=()=>{erase=false;$('paint').classList.add('on');$('erase').classList.remove('on')};
 $('erase').onclick=()=>{erase=true;$('paint').classList.remove('on');$('erase').classList.add('on')};
 $('size').oninput=()=>$('sizeVal').textContent=$('size').value;
-function maskChanged(){persist(true);loadMask();requestPreview()}
+function maskChanged(){persist(true);fetchFrame();loadMask();requestPreview()}
 $('undo').onclick=()=>{strokes.pop();maskChanged()};
 $('resetMask').onclick=()=>{strokes=strokes.filter(s=>s.key!==part);maskChanged()};
 function pointer(e){
- const r=$('frame').getBoundingClientRect(),x=Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y=Math.min(1,Math.max(0,(e.clientY-r.top)/r.height));
+ const r=$('frame').getBoundingClientRect(),u=(e.clientX-r.left)/r.width,v=(e.clientY-r.top)/r.height;
+ const [x,y]=sourcePoint(u,v);
  if(drag.pan){px=drag.px+e.clientX-drag.x;py=drag.py+e.clientY-drag.y;layout();return}
- if(mode==='compare'){cut=x*100;split();return}
- if(!drag.line)return;
+ if(mode==='compare'){cut=clamp(u,0,1)*100;split();return}
+ if(!drag.line||x<0||x>1||y<0||y>1)return;
  const c=$('overlay'),ctx=c.getContext('2d'),pts=drag.line.points,last=pts.at(-1)||[x,y];
  pts.push([+x.toFixed(5),+y.toFixed(5)]);
  ctx.save();ctx.globalCompositeOperation=erase?'destination-out':'source-over';ctx.strokeStyle=erase?'black':'rgba(255,129,40,.7)';
  ctx.lineWidth=drag.line.width*Math.max(c.width,c.height);ctx.lineCap='round';ctx.beginPath();ctx.moveTo(last[0]*c.width,last[1]*c.height);ctx.lineTo(x*c.width+.01,y*c.height+.01);ctx.stroke();ctx.restore()
 }
 $('frame').onpointerdown=e=>{
- if(!ready()||holding)return;
+ if(!ready()||holding||mode==='crop')return;
  e.preventDefault();$('frame').setPointerCapture(e.pointerId);
  drag={pan:space||mode==='edit',x:e.clientX,y:e.clientY,px,py};
- if(!drag.pan&&mode==='mask'){const r=$('frame').getBoundingClientRect();drag.line={key:part,width:+$('size').value/Math.max(r.width,r.height),erase,points:[]}}
+ if(!drag.pan&&mode==='mask'){const r=$('frame').getBoundingClientRect();drag.line={key:part,width:+$('size').value/sourceLong,erase,points:[]}}
  pointer(e)
 };
 $('frame').onpointermove=e=>{if(drag)pointer(e)};
-$('frame').onpointerup=()=>{if(drag?.line){strokes.push(drag.line);maskChanged()}drag=null};
+$('frame').onpointerup=()=>{if(drag?.line?.points.length){strokes.push(drag.line);maskChanged()}drag=null};
 $('frame').onpointercancel=()=>{drag=null;holding=false;split();loadMask()};
 window.onkeydown=e=>{
  if($('modal').open||e.target.tagName==='SELECT')return;
@@ -253,7 +244,7 @@ function updateQueue(){
  for(const j of [...state.jobs].sort((a,b)=>['running','error','waiting','done','cancelled'].indexOf(a.status)-['running','error','waiting','done','cancelled'].indexOf(b.status))){
    const row=document.createElement('div');row.className='job '+j.status;
    if(j.status==='done')row.append(btn('打开文件夹',()=>native('show',{path:j.dest})));
-   if(j.status==='error'&&state.items.some(x=>x.id===j.id))row.append(btn('重试',async()=>{await api('export',{ids:[j.id],wide:j.wide,psd:j.psd});refresh()}));
+   if(j.status==='error'&&state.items.some(x=>x.id===j.id))row.append(btn('重试',async()=>{await api('export',{ids:[j.id],targets:j.targets,custom:j.custom,psd:j.psd});refresh()}));
    label(row,j.name,'strong');label(row,j.detail,'small');view.append(row)
  }
  view.scrollTop=offset;$('actions').replaceChildren();
@@ -264,17 +255,14 @@ $('queue').onclick=()=>{dialog('导出任务','queue');updateQueue()};
 $('export').onclick=()=>{
  const ids=state.items.filter(x=>selection.has(x.id)&&x.status!=='error').map(x=>x.id);
  const view=dialog('导出 '+ids.length+' 张照片','export');
- label(view,'原尺寸 JPG · sRGB · 含参数文件，未识别完的照片会排队等待','strong');
+ label(view,'JPG · sRGB · 按比例分文件夹保存，附构图参数','strong');
  if(ids.length!==selection.size)label(view,'排除读取失败的照片，将导出 '+ids.length+' 张。');
- for(let [key,name] of [['wide','另存 2.39:1 居中宽银幕 JPG'],['psd','另存 Photoshop 16 位分层 PSD']]){
-   let row=label(view,'','label');let cb=document.createElement('input');cb.type='checkbox';cb.id=key;row.append(cb,' '+name)
- }
- label(view,'每张 3300 万像素 PSD 约占 1 GB。处理时请保持 Photoshop 可用，等待当前文件保存完成。');
+ const getTargets=exportChoices(view,ids);
  label(view,'导出位置','strong');
  const path=btn(state.out,()=>native('out'),'path');path.id='outPath';view.append(path);
  $('actions').append(btn('更改文件夹',()=>native('out')),btn('开始导出',async e=>{
-   e.currentTarget.disabled=true;await saveChain;
-   try{await api('export',{ids,psd:$('psd').checked,wide:$('wide').checked});native('busy',{busy:true});await refresh(true);$('queue').click()}catch(err){closeDialog();toast(err.message)}
+   const targets=getTargets();if(!targets.length)return;e.currentTarget.disabled=true;await saveChain;
+   try{await api('export',{ids,psd:$('psd').checked,targets,custom:cfg.custom});native('busy',{busy:true});await refresh(true);$('queue').click()}catch(err){closeDialog();toast(err.message)}
  },'primary'))
 };
-refresh(true).then(()=>setInterval(()=>{if(state.items.some(x=>['queued','analyzing'].includes(x.status))||jobsActive().length||dialogType==='queue')refresh()},1000));
+window.addEventListener("DOMContentLoaded",()=>refresh(true).then(()=>setInterval(()=>{if(state.items.some(x=>['queued','analyzing'].includes(x.status))||jobsActive().length||dialogType==='queue')refresh()},1000)));

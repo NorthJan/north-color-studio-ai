@@ -3,6 +3,7 @@ from pathlib import Path
 import json,os,hashlib,threading,queue,secrets,subprocess,tempfile,traceback,time,shutil
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from datetime import datetime
+from core.layout import Plan, options, targets
 from core.grade import PRESETS,defaults,settings,render,writejpg,photoshop,masks_for,rgb8
 from core.vision import analyze,decode,FORMATS,KEYS
 from PIL import Image
@@ -92,25 +93,31 @@ def write_export(job):
         x=render(a,folder,item['meta'],item['p'],item['strokes'],work=tmp if job['psd'] else None,progress=progress)
         progress('保存 JPG')
         name=job['stem']
-        def commit(source,suffix):
-            target=dest/(name+suffix)
+        def commit(source,suffix,sub=''):
+            parent=dest/sub
+            parent.mkdir(exist_ok=True)
+            target=parent/(name+suffix)
             # Exclusive creation preserves originals on external drives without hard links.
             try:os.link(source,target)
             except FileExistsError:raise
             except OSError:
                 with source.open('rb') as fi,target.open('xb') as fo:shutil.copyfileobj(fi,fo,1024*1024)
             source.unlink()
-        writejpg(tmp/'main.jpg',x,98)
-        commit(tmp/'main.jpg','.jpg')
-        if job['wide']:
-            ch=min(h,round(w/2.39));top=(h-ch)//2
-            writejpg(tmp/'wide.jpg',x[top:top+ch],98);commit(tmp/'wide.jpg','_Scope.jpg')
+        composition=Plan(item,folder,item.get('layout',{}))
+        versions=[]
+        for frame,view in composition.outputs(x,job['targets']):
+            progress('正在导出 '+frame['label'])
+            writejpg(tmp/'main.jpg',view,98)
+            commit(tmp/'main.jpg','.jpg',frame['label'])
+            versions.append(dict(frame,width=view.shape[1],height=view.shape[0]))
+            del view
+        job['risk']=any(v['risk'] for v in versions)
         if job['psd']:
             del x,a
             progress('Photoshop 正在合成 16 位 PSD')
             photoshop(tmp,tmp/'ready.psd')
             commit(tmp/'ready.psd','.psd')
-        recipe=dict(file=path.name,params=item['p'],strokes=item['strokes'],analysis={k:v for k,v in item['meta'].items() if k!='hist'})
+        recipe=dict(layout=composition.cfg,outputs=versions,file=path.name,params=item['p'],strokes=item['strokes'],analysis={k:v for k,v in item['meta'].items() if k!='hist'})
         (tmp/'edit.json').write_text(json.dumps(recipe,ensure_ascii=False,indent=2))
         commit(tmp/'edit.json','.north.json')
 def export_worker():
@@ -125,14 +132,14 @@ def export_worker():
                     if job['item']['status']=='ready':item=job['item']
                     if not item or item['status']=='error':raise RuntimeError('请重新导入或修复源文件后重试')
                     if item['status']=='ready' and not paused.is_set():
-                        job['item']={**item,'p':job['item']['p'],'strokes':job['item']['strokes']}
+                        job['item']={**item,'p':job['item']['p'],'strokes':job['item']['strokes'],'layout':job['item'].get('layout',{})}
                         break
                     job['detail']='等待继续' if paused.is_set() else '等待 AI 识别'
                 time.sleep(.25)
             if job['status']=='cancelled':continue
             job.update(status='running',detail='准备导出')
             write_export(job)
-            job.update(status='done',detail='已完成')
+            job.update(status='done',detail='已完成 · 请检查主体裁切' if job.get('risk') else '已完成')
         except Exception as e:
             traceback.print_exc();job.update(status='error',detail=str(e)[:350])
         finally:batch.task_done()
@@ -142,7 +149,12 @@ def start(data):
     for i,key in enumerate(data['ids']):
         item=library['items'][key]
         if item['status']=='error':continue
-        pending.append(dict(item=dict(item),name=item['name'],dest=str(dest),stem=f'{i+1:03}_{Path(item["name"]).stem[:100]}',status='waiting',detail='等待导出',wide=bool(data.get('wide')),psd=bool(data.get('psd'))))
+        snapshot=dict(item)
+        if 'custom' in data and 'custom' in data.get('targets',[]):
+            cfg=options(item.get('layout',{}))
+            if cfg['custom']!=data['custom']:cfg['rects'].pop('custom',None)
+            snapshot['layout']=options({**cfg,'custom':data['custom']})
+        pending.append(dict(item=snapshot, name=item['name'],dest=str(dest),stem=f'{i+1:03}_{Path(item["name"]).stem[:100]}',status='waiting',detail='等待导出',targets=targets(data),custom=snapshot.get('layout',{}).get('custom',[5,4]),psd=bool(data.get('psd'))))
     if not pending:raise ValueError('所选照片尚未就绪')
     if not any(j['status'] in ('waiting','running') for j in jobs):paused.clear()
     for j in pending:jobs.append(j);batch.put(j)
@@ -154,6 +166,9 @@ def image_reply(d):
     key=d['id']
     with lock:item=library['items'][key].copy()
     folder=CACHE/key
+    if d['op']=='frame':
+        cfg=options(d['layout'])
+        return Plan(item,folder,cfg).frame(cfg['active'])
     if d['op']=='thumb':return (folder/'thumb.jpg').read_bytes()
     if d['op']=='base':return (folder/'base.jpg').read_bytes()
     with processing:
@@ -167,7 +182,7 @@ def image_reply(d):
         return cv.imencode('.jpg',cv.cvtColor(rgb8(x),cv.COLOR_RGB2BGR),[cv.IMWRITE_JPEG_QUALITY,95])[1].tobytes()
 def api(d):
     op=d['op']
-    if op in ['preview','thumb','mask','base']:return image_reply(d)
+    if op in ['preview','thumb','mask','base','frame']:return image_reply(d)
     with lock:
         items=library['items']
         if op=='state':return current()
@@ -186,6 +201,7 @@ def api(d):
         if op=='update':
             for k in d['ids']:
                 if k in items:
+                    if 'layout' in d:items[k]['layout']=options(d['layout'])
                     if 'p' in d:items[k]['p']=settings(d['p'])
                     if 'strokes' in d:items[k]['strokes']=d['strokes']
         if op=='retry':
@@ -208,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError):pass
     def do_GET(self):
         file=self.path.split('/')[-1] or 'index.html'
-        mime={'index.html':'text/html; charset=utf-8','studio.js':'text/javascript','style.css':'text/css'}.get(file)
+        mime={'index.html':'text/html; charset=utf-8','studio.js':'text/javascript','style.css':'text/css','framing.js':'text/javascript','framing.css':'text/css'}.get(file)
         if self.valid() and mime:self.send((ROOT/'ui'/file).read_bytes(),mime)
         else:self.send_error(404)
     def do_POST(self):

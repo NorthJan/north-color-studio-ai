@@ -16,8 +16,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>NorthStudio</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>North</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>110</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>在 Photoshop 中生成分层文件和蒙版通道。</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
@@ -32,10 +32,10 @@ swift core/Icon.swift "$STAGE/North.iconset"
 iconutil -c icns "$STAGE/North.iconset" -o "$APP/Contents/Resources/North.icns"
 mkdir -p "$S"/{core,engine/models,ui,runtime/bin}
 cp studio.py "$S/"
-cp core/{decode,subject,compose.jsx,grade.py,vision.py,vehicle.onnx} "$S/core/"
+cp core/{decode,subject,compose.jsx,grade.py,layout.py,framing.py,vision.py,vehicle.onnx} "$S/core/"
 cp engine/parts.py "$S/engine/"
 cp engine/models/{car_parts_model.onnx,MODEL_CREDITS.md} "$S/engine/models/"
-cp ui/{index.html,style.css,studio.js} "$S/ui/"
+cp ui/{index.html,style.css,studio.js,framing.js,framing.css} "$S/ui/"
 cp "$BASE/bin/python3.12" "$S/runtime/bin/"
 cp -R "$BASE/lib" "$S/runtime/"
 rm -rf "$S/runtime/lib/python3.12/site-packages" "$S/runtime/lib/pkgconfig"
